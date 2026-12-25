@@ -1,4 +1,5 @@
 import py
+from rpython.rtyper.annlowlevel import llhelper
 from rpython.rtyper.lltypesystem import lltype, llmemory, rffi, rstr
 from rpython.jit.metainterp.history import ResOperation, TargetToken,\
      JitCellToken
@@ -8,6 +9,7 @@ from rpython.jit.backend.detect_cpu import getcpuclass
 from rpython.jit.backend.x86.arch import WORD, WIN64
 from rpython.jit.backend.x86.rx86 import fits_in_32bits
 from rpython.jit.backend.llsupport import symbolic
+from rpython.jit.backend.llsupport.jitframe import GCMAP, JITFRAMEPTR
 from rpython.jit.metainterp.resoperation import rop, InputArgInt, InputArgRef
 from rpython.jit.metainterp.executor import execute
 from rpython.jit.backend.test.runner_test import LLtypeBackendTest
@@ -46,6 +48,39 @@ class TestX86(LLtypeBackendTest):
         cpu = CPU(rtyper=None, stats=FakeStats())
         cpu.setup_once()
         return cpu
+
+    def test_refused_frame_has_no_gcmap(self):
+        cpu = CPU(rtyper=None, stats=FakeStats())
+        limits = lltype.malloc(rffi.CArray(lltype.Signed), 2, flavor='raw',
+                               zero=True, immortal=True)
+
+        def refuse(current):
+            cpu._exception_emulator[0] = 1
+        SLOWPATH = lltype.Ptr(lltype.FuncType([lltype.Signed], lltype.Void))
+        slowpath = llhelper(SLOWPATH, refuse)
+        address = rffi.cast(lltype.Signed, limits)
+        cpu.insert_stack_check = lambda: (
+            address, address + WORD, rffi.cast(lltype.Signed, slowpath))
+        cpu.propagate_exception_descr = refused = BasicFailDescr(666)
+        cpu.setup_once()
+
+        malloc_jitframe = cpu.gc_ll_descr.malloc_jitframe
+
+        def malloc_with_garbage(frame_info):
+            frame = malloc_jitframe(frame_info)
+            frame.jf_gcmap = rffi.cast(lltype.Ptr(GCMAP), 0x1b)
+            return frame
+        cpu.gc_ll_descr.malloc_jitframe = malloc_with_garbage
+
+        looptoken = JitCellToken()
+        i0 = InputArgInt()
+        cpu.compile_loop([i0], [ResOperation(rop.FINISH, [i0],
+                                             descr=BasicFinalDescr(1))],
+                         looptoken)
+        deadframe = cpu.execute_token(looptoken, 42)
+        assert cpu.get_latest_descr(deadframe) is refused
+        frame = lltype.cast_opaque_ptr(JITFRAMEPTR, deadframe)
+        assert not frame.jf_gcmap
 
     def test_execute_ptr_operation(self):
         cpu = self.cpu

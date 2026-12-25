@@ -353,6 +353,7 @@ class Assembler386(BaseAssembler, VectorAssemblerMixin):
         # of an assembler function (after it adjusts the stack and saves
         # registers).
         mc = codebuf.MachineCodeBlockWrapper()
+        self.pop_gcmap(mc)
         #
         if IS_X86_64:
             mc.MOV_rr(callbuilder.CallBuilder64.ARG0.value, esp.value)
